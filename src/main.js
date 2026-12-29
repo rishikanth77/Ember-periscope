@@ -252,6 +252,8 @@ function createInitialState() {
     sentryAlert: false,
     drafts: createCharcoalDrafts(),
     draftHazard: false,
+    hazardExposure: 0, // 0..1 critical exposure meter
+    gameStatus: "playing", // 'playing' | 'victory' | 'breach'
     discovered: {},
     corridorReveal: {}, // target.id -> 0..1 reveal progress
     hoveredControl: null, // 'bellows' | 'prism' | 'relay' | 'stalk' | 'eyepiece' | null
@@ -352,6 +354,9 @@ function spawnAirPuff(state, strength) {
  */
 function update(state, dt) {
   state.elapsed += dt;
+  if (state.gameStatus !== "playing") {
+    return;
+  }
 
   // Smooth gravity angle interpolation and shift flash decay
   const gravSmooth = 1 - Math.exp(-7.5 * dt);
@@ -523,6 +528,21 @@ function update(state, dt) {
     } else if (!state.discovered[target.id]) {
       state.corridorReveal[target.id] = Math.max(0, prev - 0.32 * dt);
     }
+  }
+
+  // Critical hazard system: sentry alerts & charcoal drafts raise exposure
+  if (state.corridorStatus === "ALERT") {
+    state.hazardExposure = Math.min(1, state.hazardExposure + 0.42 * dt);
+  } else if (state.corridorStatus === "DRAFT") {
+    state.hazardExposure = Math.min(1, state.hazardExposure + 0.34 * dt);
+  } else {
+    state.hazardExposure = Math.max(0, state.hazardExposure - 0.24 * dt);
+  }
+
+  if (state.hazardExposure >= 1) {
+    state.gameStatus = "breach";
+  } else if (Object.keys(state.discovered).length >= CORRIDOR_TARGETS.length) {
+    state.gameStatus = "victory";
   }
 
   // FPS counter
@@ -1785,6 +1805,48 @@ function drawAtmosphereAndHud(ctx, state) {
     56
   );
 
+  // Critical hazard exposure bar
+  const barX = 28;
+  const barY = 66;
+  const barW = 210;
+  const barH = 8;
+  ctx.fillStyle = "rgba(18, 20, 26, 0.78)";
+  ctx.fillRect(barX, barY, barW, barH);
+  ctx.fillStyle = state.hazardExposure > 0.65
+    ? "#ff5a46"
+    : state.hazardExposure > 0.25
+      ? "#ffae48"
+      : "#62e6a8";
+  ctx.fillRect(barX, barY, barW * state.hazardExposure, barH);
+  ctx.strokeStyle = "rgba(242, 229, 213, 0.35)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(barX, barY, barW, barH);
+
+  // Subtle end-state banner (victory or hazard breach)
+  if (state.gameStatus !== "playing") {
+    ctx.save();
+    ctx.fillStyle = "rgba(10, 11, 15, 0.68)";
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    ctx.textAlign = "center";
+    ctx.fillStyle = state.gameStatus === "victory" ? "#82ffc8" : "#ff7c68";
+    ctx.font = "700 42px system-ui, sans-serif";
+    ctx.fillText(
+      state.gameStatus === "victory" ? "WORKSHOP SECURED" : "HAZARD BREACH",
+      LOGICAL_WIDTH / 2,
+      LOGICAL_HEIGHT / 2 - 12
+    );
+    ctx.fillStyle = "rgba(242, 229, 213, 0.85)";
+    ctx.font = "500 18px system-ui, sans-serif";
+    ctx.fillText(
+      state.gameStatus === "victory"
+        ? "All safe corridors revealed — Press R to play again"
+        : "Exposed to sentry or charcoal draft — Press R to retry",
+      LOGICAL_WIDTH / 2,
+      LOGICAL_HEIGHT / 2 + 28
+    );
+    ctx.restore();
+  }
+
   // Hover label near cursor
   if (state.hoveredControl) {
     const labels = {
@@ -1950,7 +2012,14 @@ function bindInput(canvas, state) {
       state.targetRelayAngle = -0.21;
       state.targetStalkHeight = 0.55;
       state.inspectMode = false;
-      registerAction(state);
+      state.hazardExposure = 0;
+      state.gameStatus = "playing";
+      state.discovered = {};
+      state.corridorReveal = {};
+      state.actionCount = 0;
+      state.gravityIndex = 0;
+      state.targetGravityAngle = 0;
+      state.gravityAngle = 0;
     } else if (
       !e.repeat &&
       (e.code === "KeyA" ||
