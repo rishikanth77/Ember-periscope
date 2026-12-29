@@ -322,31 +322,35 @@ function update(state, dt) {
   state.gravityAngle += (state.targetGravityAngle - state.gravityAngle) * gravSmooth;
   state.gravityFlash = Math.max(0, state.gravityFlash - dt * 1.8);
 
-  // Keyboard-driven periscope & two-node target controls
+  // Keyboard-driven controls adapted to the current gravity direction
+  const rawX =
+    (state.keys.KeyD || state.keys.ArrowRight ? 1 : 0) -
+    (state.keys.KeyA || state.keys.ArrowLeft ? 1 : 0);
+  const rawY =
+    (state.keys.KeyW || state.keys.ArrowUp ? 1 : 0) -
+    (state.keys.KeyS || state.keys.ArrowDown ? 1 : 0);
+
+  // Rotate player input by the active discrete gravity orientation (0, 90, 180, 270 deg CW)
+  const gAngle = state.gravityIndex * (Math.PI / 2);
+  const cosG = Math.round(Math.cos(gAngle));
+  const sinG = Math.round(Math.sin(gAngle));
+  const moveH = rawX * cosG + rawY * sinG;
+  const moveV = -rawX * sinG + rawY * cosG;
+
   const rotateSpeed = 1.65;
-  if (state.keys.KeyA || state.keys.ArrowLeft) {
+  if (moveH !== 0) {
     if (state.selectedNode === "relay") {
-      state.targetRelayAngle -= rotateSpeed * dt;
+      state.targetRelayAngle += moveH * rotateSpeed * dt;
     } else {
-      state.targetPrismAngle -= rotateSpeed * dt;
-    }
-  }
-  if (state.keys.KeyD || state.keys.ArrowRight) {
-    if (state.selectedNode === "relay") {
-      state.targetRelayAngle += rotateSpeed * dt;
-    } else {
-      state.targetPrismAngle += rotateSpeed * dt;
+      state.targetPrismAngle += moveH * rotateSpeed * dt;
     }
   }
   state.targetPrismAngle = Math.max(-1.15, Math.min(1.05, state.targetPrismAngle));
   state.targetRelayAngle = Math.max(-1.75, Math.min(1.25, state.targetRelayAngle));
 
   const stalkSpeed = 0.85;
-  if (state.keys.KeyW || state.keys.ArrowUp) {
-    state.targetStalkHeight += stalkSpeed * dt;
-  }
-  if (state.keys.KeyS || state.keys.ArrowDown) {
-    state.targetStalkHeight -= stalkSpeed * dt;
+  if (moveV !== 0) {
+    state.targetStalkHeight += moveV * stalkSpeed * dt;
   }
   state.targetStalkHeight = Math.max(0, Math.min(1, state.targetStalkHeight));
 
@@ -528,7 +532,9 @@ function update(state, dt) {
     s.size += dt * 16;
   }
 
-  // Update air puffs
+  // Update air puffs with subtle gravity-adapted buoyancy
+  const gravX = -Math.sin(state.gravityAngle);
+  const gravY = Math.cos(state.gravityAngle);
   for (let i = state.puffs.length - 1; i >= 0; i--) {
     const p = state.puffs[i];
     p.life += dt;
@@ -536,6 +542,8 @@ function update(state, dt) {
       state.puffs.splice(i, 1);
       continue;
     }
+    p.vx += -gravX * 60 * dt;
+    p.vy += -gravY * 60 * dt;
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     p.size += dt * 36;
