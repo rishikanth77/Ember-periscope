@@ -1180,9 +1180,11 @@ function drawPeriscopeAndCorridors(ctx, state) {
     ctx.lineTo(RELAY_NODE.x, RELAY_NODE.y);
     ctx.stroke();
 
-    // Secondary beam emitted from Node B (Relay Mirror)
+    // Secondary beam emitted from Node B (Relay Mirror) — color-coded by corridor safety
     const rLen = 220;
     const rSpread = state.inspectMode ? 0.2 : 0.14;
+    const isDanger = state.corridorStatus === "ALERT" || state.corridorStatus === "OBSTRUCTED";
+    const isSafe = state.corridorStatus === "CLEAR";
     const rGrad = ctx.createRadialGradient(
       RELAY_NODE.x,
       RELAY_NODE.y,
@@ -1191,7 +1193,16 @@ function drawPeriscopeAndCorridors(ctx, state) {
       RELAY_NODE.y,
       rLen
     );
-    if (state.inspectMode) {
+    if (isDanger) {
+      const pulse = 0.78 + Math.sin(state.elapsed * 14) * 0.22;
+      rGrad.addColorStop(0, `rgba(255, 96, 68, ${0.58 * pulse})`);
+      rGrad.addColorStop(0.55, `rgba(255, 62, 42, ${0.24 * pulse})`);
+      rGrad.addColorStop(1, "rgba(255, 62, 42, 0)");
+    } else if (isSafe) {
+      rGrad.addColorStop(0, "rgba(110, 255, 195, 0.58)");
+      rGrad.addColorStop(0.55, "rgba(75, 225, 170, 0.24)");
+      rGrad.addColorStop(1, "rgba(75, 225, 170, 0)");
+    } else if (state.inspectMode) {
       rGrad.addColorStop(0, "rgba(130, 250, 220, 0.56)");
       rGrad.addColorStop(0.55, "rgba(95, 225, 200, 0.22)");
       rGrad.addColorStop(1, "rgba(95, 225, 200, 0)");
@@ -1206,6 +1217,23 @@ function drawPeriscopeAndCorridors(ctx, state) {
     ctx.arc(RELAY_NODE.x, RELAY_NODE.y, rLen, state.relayAngle - rSpread, state.relayAngle + rSpread);
     ctx.closePath();
     ctx.fill();
+
+    // Directional chevron indicator along Node B's active sightline
+    ctx.save();
+    ctx.translate(RELAY_NODE.x, RELAY_NODE.y);
+    ctx.rotate(state.relayAngle);
+    ctx.fillStyle = isDanger
+      ? "rgba(255, 118, 92, 0.95)"
+      : isSafe
+        ? "rgba(125, 255, 205, 0.95)"
+        : "rgba(255, 215, 130, 0.78)";
+    ctx.beginPath();
+    ctx.moveTo(46, 0);
+    ctx.lineTo(36, -6);
+    ctx.lineTo(36, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
   }
 
   if (state.inspectedId) {
@@ -1560,12 +1588,22 @@ function drawAtmosphereAndHud(ctx, state) {
     ctx.lineTo(LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2 + 26);
     ctx.stroke();
 
-    ctx.fillStyle = "rgba(165, 240, 255, 0.9)";
+    ctx.fillStyle = state.corridorStatus === "ALERT"
+      ? "rgba(255, 120, 96, 0.96)"
+      : state.corridorStatus === "OBSTRUCTED"
+        ? "rgba(255, 172, 92, 0.96)"
+        : state.corridorStatus === "CLEAR"
+          ? "rgba(125, 255, 205, 0.96)"
+          : "rgba(165, 240, 255, 0.9)";
     ctx.font = "600 13px ui-monospace, SFMono-Regular, Menlo, monospace";
     ctx.textAlign = "center";
-    const statusText = state.inspectedId
-      ? `INSPECTING: ${CORRIDOR_TARGETS.find((t) => t.id === state.inspectedId).label.toUpperCase()}`
-      : "PERISCOPE ACTIVE — ROTATE PRISM & STALK TO SCAN CORRIDORS";
+    const statusText = state.corridorStatus === "ALERT"
+      ? "DANGER: SENTRY DETECTED IN CORRIDOR"
+      : state.corridorStatus === "OBSTRUCTED"
+        ? "BLOCKED: ROUTE OBSTRUCTED"
+        : state.inspectedId
+          ? `SAFE ROUTE: ${CORRIDOR_TARGETS.find((t) => t.id === state.inspectedId).label.toUpperCase()}`
+          : "PERISCOPE ACTIVE — LINK NODE A & B TO SCAN CORRIDORS";
     ctx.fillText(statusText, LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2 + 258);
     ctx.restore();
   }
