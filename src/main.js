@@ -326,11 +326,14 @@ function spawnSmoke(state) {
 }
 
 /**
- * Registers a player action and rotates gravity 90° clockwise every 5th action.
+ * Tracks every valid player action, triggers a 90° clockwise gravity rotation
+ * on the 5th action, and resets the counter cleanly to 0 after each rotation.
  */
 function registerAction(state) {
+  if (state.gameStatus !== "playing") return;
   state.actionCount += 1;
-  if (state.actionCount % 5 === 0) {
+  if (state.actionCount >= 5) {
+    state.actionCount = 0;
     state.gravityIndex = (state.gravityIndex + 1) % 4;
     state.targetGravityAngle += Math.PI / 2;
     state.gravityFlash = 1;
@@ -1883,7 +1886,7 @@ function drawAtmosphereAndHud(ctx, state) {
   // Top-right Gravity Shift Compass (rotates 90° clockwise every 5th action)
   const cx = LOGICAL_WIDTH - 68;
   const cy = 54;
-  const untilShift = 5 - (state.actionCount % 5);
+  const untilShift = 5 - state.actionCount;
   const dirs = ["DOWN", "LEFT", "UP", "RIGHT"];
 
   ctx.save();
@@ -1920,7 +1923,7 @@ function drawAtmosphereAndHud(ctx, state) {
   ctx.fillText(`GRAV ${dirs[state.gravityIndex]}`, cx - 38, cy - 3);
   ctx.fillStyle = untilShift === 1 ? "#ffd078" : "rgba(242, 229, 213, 0.55)";
   ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
-  ctx.fillText(`SHIFT IN ${untilShift}`, cx - 38, cy + 14);
+  ctx.fillText(`ACTIONS ${state.actionCount}/5`, cx - 38, cy + 14);
   ctx.restore();
 }
 
