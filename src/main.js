@@ -11,12 +11,13 @@ const BELLOWS_PIVOT_X = 398;
 const BELLOWS_PIVOT_Y = 466;
 const PERISCOPE_X = 918;
 const PERISCOPE_BASE_Y = 390;
+const RELAY_NODE = { x: 1055, y: 292 };
 
-// Hidden corridor markers revealed by aiming the periscope prism & stalk.
+// Hidden corridor markers revealed by linking Node A (Prism) -> Node B (Relay) -> Corridor.
 const CORRIDOR_TARGETS = [
-  { id: "upper-flue", label: "Upper Flue Vent", angle: -0.78, stalk: 0.72, x: 1095, y: 155 },
-  { id: "side-shaft", label: "East Air Shaft", angle: 0.08, stalk: 0.52, x: 1180, y: 265 },
-  { id: "vault-arch", label: "Lower Vault Arch", angle: 0.58, stalk: 0.22, x: 1150, y: 392 },
+  { id: "upper-flue", label: "Upper Flue Vent", angle: -1.28, x: 1095, y: 155 },
+  { id: "side-shaft", label: "East Air Shaft", angle: -0.21, x: 1180, y: 265 },
+  { id: "vault-arch", label: "Lower Vault Arch", angle: 0.81, x: 1150, y: 392 },
 ];
 
 /**
@@ -121,17 +122,21 @@ function createInitialState() {
     emberSpawnAccum: 0,
     smokeSpawnAccum: 0,
 
-    // Player interaction & periscope mechanism state
+    // Player interaction & two-node periscope mechanism state
+    selectedNode: "primary", // 'primary' (Node A) | 'relay' (Node B)
     prismAngle: -0.22, // smoothly interpolated display angle (radians)
     targetPrismAngle: -0.22, // desired angle from input
+    relayAngle: -0.21, // smoothly interpolated Node B mirror angle
+    targetRelayAngle: -0.21,
+    nodesLinked: false, // true when Node A beam hits Node B
     stalkHeight: 0.55, // smoothly interpolated height (0..1)
     targetStalkHeight: 0.55, // desired height from input
     inspectMode: false, // true when looking through eyepiece
     inspectedId: null,
     discovered: {},
     corridorReveal: {}, // target.id -> 0..1 reveal progress
-    hoveredControl: null, // 'bellows' | 'prism' | 'stalk' | 'eyepiece' | null
-    activeDrag: null, // 'bellows' | 'prism' | 'stalk' | null
+    hoveredControl: null, // 'bellows' | 'prism' | 'relay' | 'stalk' | 'eyepiece' | null
+    activeDrag: null, // 'bellows' | 'prism' | 'relay' | 'stalk' | null
     keys: {},
     pointer: { x: LOGICAL_WIDTH / 2, y: LOGICAL_HEIGHT / 2 },
 
@@ -209,15 +214,24 @@ function spawnAirPuff(state, strength) {
 function update(state, dt) {
   state.elapsed += dt;
 
-  // Keyboard-driven periscope & prism target controls
+  // Keyboard-driven periscope & two-node target controls
   const rotateSpeed = 1.65;
   if (state.keys.KeyA || state.keys.ArrowLeft) {
-    state.targetPrismAngle -= rotateSpeed * dt;
+    if (state.selectedNode === "relay") {
+      state.targetRelayAngle -= rotateSpeed * dt;
+    } else {
+      state.targetPrismAngle -= rotateSpeed * dt;
+    }
   }
   if (state.keys.KeyD || state.keys.ArrowRight) {
-    state.targetPrismAngle += rotateSpeed * dt;
+    if (state.selectedNode === "relay") {
+      state.targetRelayAngle += rotateSpeed * dt;
+    } else {
+      state.targetPrismAngle += rotateSpeed * dt;
+    }
   }
   state.targetPrismAngle = Math.max(-1.15, Math.min(1.05, state.targetPrismAngle));
+  state.targetRelayAngle = Math.max(-1.75, Math.min(1.25, state.targetRelayAngle));
 
   const stalkSpeed = 0.85;
   if (state.keys.KeyW || state.keys.ArrowUp) {
@@ -228,29 +242,34 @@ function update(state, dt) {
   }
   state.targetStalkHeight = Math.max(0, Math.min(1, state.targetStalkHeight));
 
-  // Smooth exponential damping for prism rotation & stalk elevation
+  // Smooth exponential damping for both optical nodes & stalk elevation
   const smooth = 1 - Math.exp(-10 * dt);
   state.prismAngle += (state.targetPrismAngle - state.prismAngle) * smooth;
+  state.relayAngle += (state.targetRelayAngle - state.relayAngle) * smooth;
   state.stalkHeight += (state.targetStalkHeight - state.stalkHeight) * smooth;
 
-  // Check if the prism beam is aligned with a corridor target and reveal safe corridors
+  // Check if Node A (Primary Prism) beam strikes Node B (Relay Mirror)
+  const geo = getPeriscopeGeometry(state);
+  const angleToRelay = Math.atan2(RELAY_NODE.y - geo.prismY, RELAY_NODE.x - geo.prismX);
+  state.nodesLinked = Math.abs(state.prismAngle - angleToRelay) < 0.24;
+
+  // When both nodes are linked, Node B's beam can reveal safe corridors
   state.inspectedId = null;
   for (const target of CORRIDOR_TARGETS) {
-    const angleDiff = Math.abs(state.prismAngle - target.angle);
-    const stalkDiff = Math.abs(state.stalkHeight - target.stalk);
-    const aligned = angleDiff < 0.22 && stalkDiff < 0.28;
+    const angleDiff = Math.abs(state.relayAngle - target.angle);
+    const aligned = state.nodesLinked && angleDiff < 0.28;
     const prev = state.corridorReveal[target.id] || 0;
 
     if (aligned) {
       state.inspectedId = target.id;
-      const fillRate = state.inspectMode ? 1.45 : 0.72;
+      const fillRate = state.inspectMode ? 1.5 : 0.82;
       const next = Math.min(1, prev + fillRate * dt);
       state.corridorReveal[target.id] = next;
       if (next >= 1) {
         state.discovered[target.id] = true;
       }
     } else if (!state.discovered[target.id]) {
-      state.corridorReveal[target.id] = Math.max(0, prev - 0.35 * dt);
+      state.corridorReveal[target.id] = Math.max(0, prev - 0.32 * dt);
     }
   }
 
@@ -1013,20 +1032,106 @@ function drawPeriscopeAndCorridors(ctx, state) {
   ctx.fill();
 
   // Dashed alignment lock line when focused on a corridor node
+  if (state.nodesLinked) {
+    ctx.strokeStyle = state.inspectMode
+      ? "rgba(130, 245, 255, 0.85)"
+      : "rgba(255, 210, 120, 0.7)";
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(geo.prismX, geo.prismY);
+    ctx.lineTo(RELAY_NODE.x, RELAY_NODE.y);
+    ctx.stroke();
+
+    // Secondary beam emitted from Node B (Relay Mirror)
+    const rLen = 220;
+    const rSpread = state.inspectMode ? 0.2 : 0.14;
+    const rGrad = ctx.createRadialGradient(
+      RELAY_NODE.x,
+      RELAY_NODE.y,
+      6,
+      RELAY_NODE.x,
+      RELAY_NODE.y,
+      rLen
+    );
+    if (state.inspectMode) {
+      rGrad.addColorStop(0, "rgba(130, 250, 220, 0.56)");
+      rGrad.addColorStop(0.55, "rgba(95, 225, 200, 0.22)");
+      rGrad.addColorStop(1, "rgba(95, 225, 200, 0)");
+    } else {
+      rGrad.addColorStop(0, "rgba(255, 220, 130, 0.34)");
+      rGrad.addColorStop(0.6, "rgba(255, 175, 95, 0.12)");
+      rGrad.addColorStop(1, "rgba(255, 175, 95, 0)");
+    }
+    ctx.fillStyle = rGrad;
+    ctx.beginPath();
+    ctx.moveTo(RELAY_NODE.x, RELAY_NODE.y);
+    ctx.arc(RELAY_NODE.x, RELAY_NODE.y, rLen, state.relayAngle - rSpread, state.relayAngle + rSpread);
+    ctx.closePath();
+    ctx.fill();
+  }
+
   if (state.inspectedId) {
     const focused = CORRIDOR_TARGETS.find((t) => t.id === state.inspectedId);
     if (focused) {
-      ctx.strokeStyle = "rgba(145, 245, 255, 0.7)";
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = "rgba(130, 255, 210, 0.78)";
+      ctx.lineWidth = 1.8;
       ctx.setLineDash([6, 5]);
       ctx.beginPath();
-      ctx.moveTo(geo.prismX, geo.prismY);
+      ctx.moveTo(RELAY_NODE.x, RELAY_NODE.y);
       ctx.lineTo(focused.x, focused.y);
       ctx.stroke();
       ctx.setLineDash([]);
     }
   }
   ctx.restore();
+
+  // Secondary optical node (Node B: Workshop Relay Mirror)
+  const relayHover = state.hoveredControl === "relay" || state.activeDrag === "relay";
+  const relaySelected = state.selectedNode === "relay";
+  ctx.save();
+  ctx.translate(RELAY_NODE.x, RELAY_NODE.y);
+
+  // Subtle selection ring
+  if (relaySelected || relayHover || state.nodesLinked) {
+    ctx.strokeStyle = state.nodesLinked
+      ? "rgba(120, 245, 200, 0.55)"
+      : "rgba(255, 204, 112, 0.45)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 28, -1.75, 1.25);
+    ctx.stroke();
+  }
+
+  ctx.rotate(state.relayAngle);
+  ctx.fillStyle = relayHover || relaySelected ? "#4c525e" : "#2d3139";
+  ctx.beginPath();
+  ctx.arc(0, 0, 18, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = state.nodesLinked
+    ? "#7ef5c9"
+    : relayHover || relaySelected
+      ? "#f0cc80"
+      : "#8c6e40";
+  ctx.lineWidth = 2.8;
+  ctx.stroke();
+
+  // Relay mirror crystal
+  ctx.fillStyle = state.nodesLinked ? "#92ffe0" : "#b89c6a";
+  ctx.beginPath();
+  ctx.moveTo(3, -10);
+  ctx.lineTo(17, 0);
+  ctx.lineTo(3, 10);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Label Node B
+  ctx.fillStyle = state.nodesLinked
+    ? "rgba(130, 255, 210, 0.85)"
+    : "rgba(230, 208, 168, 0.62)";
+  ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+  ctx.textAlign = "center";
+  ctx.fillText("NODE B", RELAY_NODE.x, RELAY_NODE.y + 38);
 
   // 4. Mounting pedestal connecting periscope base solidly to the floor
   ctx.fillStyle = "#202228";
@@ -1227,13 +1332,13 @@ function drawAtmosphereAndHud(ctx, state) {
   ctx.textAlign = "left";
   ctx.fillText("Ember Periscope", 28, 34);
 
-  const deg = Math.round((state.prismAngle * 180) / Math.PI);
+  const degA = Math.round((state.prismAngle * 180) / Math.PI);
+  const degB = Math.round((state.relayAngle * 180) / Math.PI);
+  const linkLabel = state.nodesLinked ? "LINKED" : "UNLINKED";
   ctx.fillStyle = "rgba(242, 229, 213, 0.56)";
   ctx.font = "13px ui-monospace, SFMono-Regular, Menlo, monospace";
   ctx.fillText(
-    `HEAT ${Math.round(state.heat * 100)}%  |  PRISM ${deg}°  |  STALK ${Math.round(
-      state.stalkHeight * 100
-    )}%  |  SCANNED ${foundCount}/${CORRIDOR_TARGETS.length}  |  FPS ${state.fps}`,
+    `HEAT ${Math.round(state.heat * 100)}%  |  NODE A ${degA}°  |  NODE B ${degB}° [${linkLabel}]  |  SCANNED ${foundCount}/${CORRIDOR_TARGETS.length}  |  FPS ${state.fps}`,
     28,
     56
   );
@@ -1242,7 +1347,8 @@ function drawAtmosphereAndHud(ctx, state) {
   if (state.hoveredControl) {
     const labels = {
       bellows: "Bellows (Hold to pump)",
-      prism: "Prism (Drag / Wheel to rotate)",
+      prism: "Node A: Prism (Drag / Wheel to rotate)",
+      relay: "Node B: Relay Mirror (Drag / Wheel to rotate)",
       stalk: "Stalk (Drag vertically)",
       eyepiece: state.inspectMode ? "Exit Periscope [E]" : "Inspect Periscope [E]",
     };
@@ -1265,7 +1371,7 @@ function drawAtmosphereAndHud(ctx, state) {
     : "rgba(242, 229, 213, 0.48)";
   ctx.font = "500 13px system-ui, sans-serif";
   ctx.fillText(
-    "SPACE: Pump Bellows  •  A/D or Drag Prism: Rotate  •  W/S or Drag Stalk: Raise/Lower  •  E or Eyepiece: Inspect  •  R: Reset",
+    "SPACE: Bellows  •  TAB: Switch Node A/B  •  A/D or Drag: Rotate  •  W/S: Stalk  •  E: Inspect  •  R: Reset",
     LOGICAL_WIDTH / 2,
     LOGICAL_HEIGHT - 22
   );
@@ -1303,9 +1409,13 @@ function hitTestControl(pt, state) {
   if (Math.hypot(pt.x - geo.eyepieceX, pt.y - geo.eyepieceY) <= 24) {
     return "eyepiece";
   }
-  // Prism head circle
+  // Prism head circle (Node A)
   if (Math.hypot(pt.x - geo.prismX, pt.y - geo.prismY) <= 32) {
     return "prism";
+  }
+  // Relay mirror node (Node B)
+  if (Math.hypot(pt.x - RELAY_NODE.x, pt.y - RELAY_NODE.y) <= 28) {
+    return "relay";
   }
   // Stalk vertical column
   if (
@@ -1332,6 +1442,7 @@ function bindInput(canvas, state) {
 
     if (
       e.code === "Space" ||
+      e.code === "Tab" ||
       e.code === "ArrowUp" ||
       e.code === "ArrowDown" ||
       e.code === "ArrowLeft" ||
@@ -1342,10 +1453,13 @@ function bindInput(canvas, state) {
 
     if (e.code === "Space") {
       state.isPumping = true;
+    } else if (e.code === "Tab" && !e.repeat) {
+      state.selectedNode = state.selectedNode === "primary" ? "relay" : "primary";
     } else if (e.code === "KeyE" && !e.repeat) {
       state.inspectMode = !state.inspectMode;
     } else if (e.code === "KeyR" && !e.repeat) {
       state.targetPrismAngle = -0.22;
+      state.targetRelayAngle = -0.21;
       state.targetStalkHeight = 0.55;
       state.inspectMode = false;
     }
@@ -1374,6 +1488,11 @@ function bindInput(canvas, state) {
       state.targetPrismAngle = Math.max(-1.15, Math.min(1.05, angle));
       return;
     }
+    if (state.activeDrag === "relay") {
+      const angle = Math.atan2(pt.y - RELAY_NODE.y, pt.x - RELAY_NODE.x);
+      state.targetRelayAngle = Math.max(-1.75, Math.min(1.25, angle));
+      return;
+    }
     if (state.activeDrag === "stalk") {
       const minTop = PERISCOPE_BASE_Y - 235;
       const maxTop = PERISCOPE_BASE_Y - 90;
@@ -1394,7 +1513,11 @@ function bindInput(canvas, state) {
     if (hit === "eyepiece") {
       state.inspectMode = !state.inspectMode;
     } else if (hit === "prism") {
+      state.selectedNode = "primary";
       state.activeDrag = "prism";
+    } else if (hit === "relay") {
+      state.selectedNode = "relay";
+      state.activeDrag = "relay";
     } else if (hit === "stalk") {
       state.activeDrag = "stalk";
     } else {
@@ -1416,12 +1539,18 @@ function bindInput(canvas, state) {
   canvas.addEventListener(
     "wheel",
     (e) => {
-      if (state.hoveredControl === "prism" || state.inspectMode) {
+      if (
+        state.hoveredControl === "prism" ||
+        state.hoveredControl === "relay" ||
+        state.inspectMode
+      ) {
         e.preventDefault();
-        state.targetPrismAngle = Math.max(
-          -1.15,
-          Math.min(1.05, state.targetPrismAngle + Math.sign(e.deltaY) * 0.1)
-        );
+        const delta = Math.sign(e.deltaY) * 0.1;
+        if (state.hoveredControl === "relay" || (state.selectedNode === "relay" && state.hoveredControl !== "prism")) {
+          state.targetRelayAngle = Math.max(-1.75, Math.min(1.25, state.targetRelayAngle + delta));
+        } else {
+          state.targetPrismAngle = Math.max(-1.15, Math.min(1.05, state.targetPrismAngle + delta));
+        }
       }
     },
     { passive: false }
