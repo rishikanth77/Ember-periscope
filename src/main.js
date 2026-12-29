@@ -165,6 +165,40 @@ function generateWorkshopAssets() {
   return { bricks, coals, stones };
 }
 
+// Active dying charcoal drafts sweeping across the workshop as environmental hazards.
+function createCharcoalDrafts() {
+  return [
+    {
+      id: "upper-draft",
+      label: "Charcoal Draft",
+      x: 1090,
+      y: 205,
+      baseY: 205,
+      r: 34,
+      speed: 62,
+      minX: 985,
+      maxX: 1215,
+      dir: 1,
+      phase: 0.4,
+      triggered: false,
+    },
+    {
+      id: "lower-draft",
+      label: "Cinder Draft",
+      x: 1140,
+      y: 326,
+      baseY: 326,
+      r: 32,
+      speed: 52,
+      minX: 1015,
+      maxX: 1225,
+      dir: -1,
+      phase: 2.2,
+      triggered: false,
+    },
+  ];
+}
+
 /**
  * Core game state.
  */
@@ -216,6 +250,8 @@ function createInitialState() {
     activeObstruction: null, // obstacle object blocking current beam
     sentries: createSentries(),
     sentryAlert: false,
+    drafts: createCharcoalDrafts(),
+    draftHazard: false,
     discovered: {},
     corridorReveal: {}, // target.id -> 0..1 reveal progress
     hoveredControl: null, // 'bellows' | 'prism' | 'relay' | 'stalk' | 'eyepiece' | null
@@ -387,10 +423,25 @@ function update(state, dt) {
   const linkObs = findRouteObstruction(geo.prismX, geo.prismY, RELAY_NODE.x, RELAY_NODE.y);
   state.nodesLinked = Math.abs(state.prismAngle - angleToRelay) < 0.24 && !linkObs;
 
-  // When both nodes are linked, check whether Node B's beam hits a clear, obstructed, or sentry-guarded route
+  // Update moving dying charcoal drafts
+  for (const draft of state.drafts) {
+    draft.x += draft.dir * draft.speed * dt;
+    if (draft.x >= draft.maxX) {
+      draft.x = draft.maxX;
+      draft.dir = -1;
+    } else if (draft.x <= draft.minX) {
+      draft.x = draft.minX;
+      draft.dir = 1;
+    }
+    draft.y = draft.baseY + Math.sin(state.elapsed * 2.1 + draft.phase) * 18;
+    draft.triggered = false;
+  }
+
+  // When both nodes are linked, check whether Node B's beam hits a clear, obstructed, sentry-guarded, or draft-hazard route
   state.inspectedId = null;
   state.activeObstruction = linkObs;
   state.sentryAlert = false;
+  state.draftHazard = false;
   state.corridorStatus = state.nodesLinked ? "SCANNING" : linkObs ? "OBSTRUCTED" : "UNLINKED";
 
   for (const target of CORRIDOR_TARGETS) {
@@ -427,19 +478,46 @@ function update(state, dt) {
         if (!state.discovered[target.id]) {
           state.corridorReveal[target.id] = Math.max(0, prev - 0.65 * dt);
         }
-      } else if (obs) {
-        state.activeObstruction = obs;
-        state.corridorStatus = "OBSTRUCTED";
-        if (!state.discovered[target.id]) {
-          state.corridorReveal[target.id] = Math.max(0, prev - 0.5 * dt);
-        }
       } else {
-        state.corridorStatus = "CLEAR";
-        const fillRate = state.inspectMode ? 1.5 : 0.82;
-        const next = Math.min(1, prev + fillRate * dt);
-        state.corridorReveal[target.id] = next;
-        if (next >= 1) {
-          state.discovered[target.id] = true;
+        // Check active dying charcoal draft hazards against the beam
+        let hitDraft = null;
+        for (const draft of state.drafts) {
+          if (
+            segmentIntersectsCircle(
+              RELAY_NODE.x,
+              RELAY_NODE.y,
+              target.x,
+              target.y,
+              draft.x,
+              draft.y,
+              draft.r
+            )
+          ) {
+            draft.triggered = true;
+            hitDraft = draft;
+          }
+        }
+
+        if (hitDraft) {
+          state.draftHazard = true;
+          state.corridorStatus = "DRAFT";
+          if (!state.discovered[target.id]) {
+            state.corridorReveal[target.id] = Math.max(0, prev - 0.58 * dt);
+          }
+        } else if (obs) {
+          state.activeObstruction = obs;
+          state.corridorStatus = "OBSTRUCTED";
+          if (!state.discovered[target.id]) {
+            state.corridorReveal[target.id] = Math.max(0, prev - 0.5 * dt);
+          }
+        } else {
+          state.corridorStatus = "CLEAR";
+          const fillRate = state.inspectMode ? 1.5 : 0.82;
+          const next = Math.min(1, prev + fillRate * dt);
+          state.corridorReveal[target.id] = next;
+          if (next >= 1) {
+            state.discovered[target.id] = true;
+          }
         }
       }
     } else if (!state.discovered[target.id]) {
@@ -1393,6 +1471,47 @@ function drawPeriscopeAndCorridors(ctx, state) {
       ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
       ctx.textAlign = "center";
       ctx.fillText("DETECTED!", sentry.x, sentry.y - sentry.r - 8);
+    }
+    ctx.restore();
+  }
+
+  // Draw active dying charcoal draft hazards (swirling ash & ember currents)
+  for (const draft of state.drafts) {
+    ctx.save();
+    const flicker = 0.82 + Math.sin(state.elapsed * 12 + draft.phase) * 0.18;
+    const g = ctx.createRadialGradient(draft.x, draft.y, 4, draft.x, draft.y, draft.r);
+    if (draft.triggered) {
+      g.addColorStop(0, `rgba(255, 118, 48, ${0.72 * flicker})`);
+      g.addColorStop(0.55, `rgba(180, 48, 22, ${0.42 * flicker})`);
+      g.addColorStop(1, "rgba(0, 0, 0, 0)");
+    } else {
+      g.addColorStop(0, `rgba(235, 92, 32, ${0.44 * flicker})`);
+      g.addColorStop(0.55, `rgba(92, 34, 24, ${0.28 * flicker})`);
+      g.addColorStop(1, "rgba(0, 0, 0, 0)");
+    }
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(draft.x, draft.y, draft.r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Drifting dying charcoal flecks inside current
+    for (let i = 0; i < 4; i++) {
+      const a = state.elapsed * (2.6 + i * 0.4) + draft.phase + i * 1.57;
+      const fx = draft.x + Math.cos(a) * (draft.r * 0.48);
+      const fy = draft.y + Math.sin(a) * (draft.r * 0.34);
+      ctx.fillStyle = draft.triggered
+        ? "rgba(255, 225, 140, 0.9)"
+        : "rgba(255, 148, 68, 0.7)";
+      ctx.beginPath();
+      ctx.arc(fx, fy, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (draft.triggered) {
+      ctx.fillStyle = "rgba(255, 152, 92, 0.96)";
+      ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("DRAFT HAZARD", draft.x, draft.y - draft.r - 6);
     }
     ctx.restore();
   }
