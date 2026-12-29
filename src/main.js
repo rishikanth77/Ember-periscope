@@ -5,10 +5,19 @@ const MAX_DELTA_TIME = 0.05;
 
 // Key layout anchors (logical coordinates).
 const FLOOR_Y = 590;
-const FORGE_CENTER_X = 680;
+const FORGE_CENTER_X = 640;
 const HEARTH_TOP_Y = 472;
-const BELLOWS_PIVOT_X = 438;
+const BELLOWS_PIVOT_X = 398;
 const BELLOWS_PIVOT_Y = 466;
+const PERISCOPE_X = 918;
+const PERISCOPE_BASE_Y = 390;
+
+// Hidden corridor markers revealed by aiming the periscope prism & stalk.
+const CORRIDOR_TARGETS = [
+  { id: "upper-flue", label: "Upper Flue Vent", angle: -0.78, stalk: 0.72, x: 1095, y: 155 },
+  { id: "side-shaft", label: "East Air Shaft", angle: 0.08, stalk: 0.52, x: 1180, y: 265 },
+  { id: "vault-arch", label: "Lower Vault Arch", angle: 0.58, stalk: 0.22, x: 1150, y: 392 },
+];
 
 /**
  * Deterministic pseudo-random helper for consistent brick/coal textures.
@@ -112,6 +121,17 @@ function createInitialState() {
     emberSpawnAccum: 0,
     smokeSpawnAccum: 0,
 
+    // Player interaction & periscope mechanism state
+    prismAngle: -0.22, // radians (-1.1 to +1.0)
+    stalkHeight: 0.55, // 0 = retracted, 1 = extended
+    inspectMode: false, // true when looking through eyepiece
+    inspectedId: null,
+    discovered: {},
+    hoveredControl: null, // 'bellows' | 'prism' | 'stalk' | 'eyepiece' | null
+    activeDrag: null, // 'bellows' | 'prism' | 'stalk' | null
+    keys: {},
+    pointer: { x: LOGICAL_WIDTH / 2, y: LOGICAL_HEIGHT / 2 },
+
     // Static workshop geometry
     assets: generateWorkshopAssets(),
   };
@@ -185,6 +205,39 @@ function spawnAirPuff(state, strength) {
  */
 function update(state, dt) {
   state.elapsed += dt;
+
+  // Keyboard-driven periscope & prism controls
+  const rotateSpeed = 1.45;
+  if (state.keys.KeyA || state.keys.ArrowLeft) {
+    state.prismAngle -= rotateSpeed * dt;
+  }
+  if (state.keys.KeyD || state.keys.ArrowRight) {
+    state.prismAngle += rotateSpeed * dt;
+  }
+  state.prismAngle = Math.max(-1.15, Math.min(1.05, state.prismAngle));
+
+  const stalkSpeed = 0.72;
+  if (state.keys.KeyW || state.keys.ArrowUp) {
+    state.stalkHeight += stalkSpeed * dt;
+  }
+  if (state.keys.KeyS || state.keys.ArrowDown) {
+    state.stalkHeight -= stalkSpeed * dt;
+  }
+  state.stalkHeight = Math.max(0, Math.min(1, state.stalkHeight));
+
+  // Check if the prism beam is aligned with a corridor target
+  state.inspectedId = null;
+  for (const target of CORRIDOR_TARGETS) {
+    const angleDiff = Math.abs(state.prismAngle - target.angle);
+    const stalkDiff = Math.abs(state.stalkHeight - target.stalk);
+    if (angleDiff < 0.22 && stalkDiff < 0.28) {
+      state.inspectedId = target.id;
+      if (state.inspectMode) {
+        state.discovered[target.id] = true;
+      }
+      break;
+    }
+  }
 
   // FPS counter
   state.frameCount += 1;
@@ -781,6 +834,142 @@ function drawEmbers(ctx, state) {
   }
 }
 
+function getPeriscopeGeometry(state) {
+  const stalkTopY = PERISCOPE_BASE_Y - (90 + state.stalkHeight * 145);
+  return {
+    baseX: PERISCOPE_X,
+    baseY: PERISCOPE_BASE_Y,
+    topY: stalkTopY,
+    prismX: PERISCOPE_X,
+    prismY: stalkTopY,
+    eyepieceX: PERISCOPE_X - 42,
+    eyepieceY: PERISCOPE_BASE_Y - 12,
+  };
+}
+
+function drawPeriscopeAndCorridors(ctx, state) {
+  const geo = getPeriscopeGeometry(state);
+
+  // Draw subtle corridor inspection targets in the right dark bay
+  for (const target of CORRIDOR_TARGETS) {
+    const isFocused = state.inspectedId === target.id;
+    const isDiscovered = Boolean(state.discovered[target.id]);
+    const glowAlpha = isFocused ? 0.92 : isDiscovered ? 0.5 : 0.16;
+
+    ctx.save();
+    ctx.strokeStyle = isFocused
+      ? `rgba(120, 235, 255, ${glowAlpha})`
+      : isDiscovered
+        ? `rgba(255, 198, 108, ${glowAlpha})`
+        : `rgba(180, 190, 210, ${glowAlpha})`;
+    ctx.lineWidth = isFocused ? 2.5 : 1.5;
+    ctx.beginPath();
+    ctx.arc(target.x, target.y, isFocused ? 20 : 14, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (isFocused || isDiscovered) {
+      ctx.fillStyle = isFocused
+        ? "rgba(185, 245, 255, 0.95)"
+        : "rgba(255, 215, 145, 0.72)";
+      ctx.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(target.label, target.x, target.y - 26);
+    }
+    ctx.restore();
+  }
+
+  // Optical inspection sightline beam emitted from the prism
+  const beamLen = 340;
+  const beamSpread = state.inspectMode ? 0.24 : 0.17;
+  const a1 = state.prismAngle - beamSpread;
+  const a2 = state.prismAngle + beamSpread;
+
+  const beamGrad = ctx.createRadialGradient(
+    geo.prismX,
+    geo.prismY,
+    8,
+    geo.prismX,
+    geo.prismY,
+    beamLen
+  );
+  if (state.inspectMode) {
+    beamGrad.addColorStop(0, "rgba(140, 240, 255, 0.55)");
+    beamGrad.addColorStop(0.55, "rgba(100, 215, 240, 0.22)");
+    beamGrad.addColorStop(1, "rgba(100, 215, 240, 0)");
+  } else {
+    beamGrad.addColorStop(0, "rgba(255, 215, 140, 0.28)");
+    beamGrad.addColorStop(0.6, "rgba(255, 175, 95, 0.10)");
+    beamGrad.addColorStop(1, "rgba(255, 175, 95, 0)");
+  }
+
+  ctx.save();
+  ctx.fillStyle = beamGrad;
+  ctx.beginPath();
+  ctx.moveTo(geo.prismX, geo.prismY);
+  ctx.arc(geo.prismX, geo.prismY, beamLen, a1, a2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Mounting bracket connecting periscope to workshop wall
+  ctx.fillStyle = "#26282e";
+  ctx.fillRect(geo.baseX - 18, geo.baseY + 26, 36, FLOOR_Y - (geo.baseY + 26));
+  ctx.fillStyle = "#3a3d46";
+  ctx.fillRect(geo.baseX - 24, geo.baseY - 4, 48, 32);
+
+  // Brass telescoping stalk
+  const stalkHover = state.hoveredControl === "stalk" || state.activeDrag === "stalk";
+  const stalkGrad = ctx.createLinearGradient(geo.baseX - 10, 0, geo.baseX + 10, 0);
+  stalkGrad.addColorStop(0, stalkHover ? "#9d7f4b" : "#5e4a2c");
+  stalkGrad.addColorStop(0.45, stalkHover ? "#e3bf7b" : "#9c7c48");
+  stalkGrad.addColorStop(1, "#3b2e1b");
+  ctx.fillStyle = stalkGrad;
+  ctx.fillRect(geo.baseX - 10, geo.topY, 20, geo.baseY - geo.topY);
+
+  // Stalk collar rings
+  ctx.fillStyle = "#2c2f36";
+  ctx.fillRect(geo.baseX - 14, geo.baseY - 12, 28, 8);
+  ctx.fillRect(geo.baseX - 13, geo.topY + 28, 26, 7);
+
+  // Eyepiece arm on left of base
+  const eyeHover = state.hoveredControl === "eyepiece" || state.inspectMode;
+  ctx.fillStyle = eyeHover ? "#c9a462" : "#7d6238";
+  ctx.fillRect(geo.eyepieceX, geo.eyepieceY - 8, 42, 16);
+  ctx.fillStyle = eyeHover ? "#7ae6ff" : "#3a5f6b";
+  ctx.beginPath();
+  ctx.arc(geo.eyepieceX, geo.eyepieceY, 11, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#b8904f";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Rotating optical prism head
+  const prismHover = state.hoveredControl === "prism" || state.activeDrag === "prism";
+  ctx.save();
+  ctx.translate(geo.prismX, geo.prismY);
+  ctx.rotate(state.prismAngle);
+
+  // Housing
+  ctx.fillStyle = prismHover ? "#4e535e" : "#2f333b";
+  ctx.beginPath();
+  ctx.arc(0, 0, 22, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = prismHover ? "#e6c37c" : "#8c6e40";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Glass prism lens
+  ctx.fillStyle = state.inspectMode ? "#8ff0ff" : "#d9b87c";
+  ctx.beginPath();
+  ctx.moveTo(4, -13);
+  ctx.lineTo(22, 0);
+  ctx.lineTo(4, 13);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
 function drawAtmosphereAndHud(ctx, state) {
   // Subtle cinematic vignette
   const vig = ctx.createRadialGradient(
@@ -796,30 +985,81 @@ function drawAtmosphereAndHud(ctx, state) {
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 
+  // Eyepiece optical overlay when inspecting through the periscope
+  if (state.inspectMode) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(130, 235, 255, 0.35)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2, 230, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Subtle crosshair ticks
+    ctx.beginPath();
+    ctx.moveTo(LOGICAL_WIDTH / 2 - 26, LOGICAL_HEIGHT / 2);
+    ctx.lineTo(LOGICAL_WIDTH / 2 + 26, LOGICAL_HEIGHT / 2);
+    ctx.moveTo(LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2 - 26);
+    ctx.lineTo(LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2 + 26);
+    ctx.stroke();
+
+    ctx.fillStyle = "rgba(165, 240, 255, 0.9)";
+    ctx.font = "600 13px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.textAlign = "center";
+    const statusText = state.inspectedId
+      ? `INSPECTING: ${CORRIDOR_TARGETS.find((t) => t.id === state.inspectedId).label.toUpperCase()}`
+      : "PERISCOPE ACTIVE — ROTATE PRISM & STALK TO SCAN CORRIDORS";
+    ctx.fillText(statusText, LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2 + 258);
+    ctx.restore();
+  }
+
   // Subtle single-screen HUD
+  const foundCount = Object.keys(state.discovered).length;
   ctx.fillStyle = "rgba(242, 229, 213, 0.85)";
   ctx.font = "600 18px system-ui, sans-serif";
   ctx.textAlign = "left";
   ctx.fillText("Ember Periscope", 28, 34);
 
-  ctx.fillStyle = "rgba(242, 229, 213, 0.52)";
+  const deg = Math.round((state.prismAngle * 180) / Math.PI);
+  ctx.fillStyle = "rgba(242, 229, 213, 0.56)";
   ctx.font = "13px ui-monospace, SFMono-Regular, Menlo, monospace";
   ctx.fillText(
-    `HEAT ${Math.round(state.heat * 100)}%   |   FPS ${state.fps}`,
+    `HEAT ${Math.round(state.heat * 100)}%  |  PRISM ${deg}°  |  STALK ${Math.round(
+      state.stalkHeight * 100
+    )}%  |  SCANNED ${foundCount}/${CORRIDOR_TARGETS.length}  |  FPS ${state.fps}`,
     28,
     56
   );
+
+  // Hover label near cursor
+  if (state.hoveredControl) {
+    const labels = {
+      bellows: "Bellows (Hold to pump)",
+      prism: "Prism (Drag / Wheel to rotate)",
+      stalk: "Stalk (Drag vertically)",
+      eyepiece: state.inspectMode ? "Exit Periscope [E]" : "Inspect Periscope [E]",
+    };
+    ctx.fillStyle = "rgba(18, 20, 26, 0.82)";
+    const text = labels[state.hoveredControl];
+    ctx.font = "12px system-ui, sans-serif";
+    const tw = ctx.measureText(text).width + 16;
+    const lx = Math.min(LOGICAL_WIDTH - tw - 12, state.pointer.x + 14);
+    const ly = Math.max(24, state.pointer.y - 12);
+    ctx.fillRect(lx, ly - 16, tw, 24);
+    ctx.fillStyle = "#f2e5d5";
+    ctx.textAlign = "left";
+    ctx.fillText(text, lx + 8, ly);
+  }
 
   // Bottom control hint
   ctx.textAlign = "center";
   ctx.fillStyle = state.isPumping
     ? "rgba(255, 196, 112, 0.92)"
     : "rgba(242, 229, 213, 0.48)";
-  ctx.font = "500 14px system-ui, sans-serif";
+  ctx.font = "500 13px system-ui, sans-serif";
   ctx.fillText(
-    "Hold or tap SPACE / Click to pump the bellows",
+    "SPACE: Pump Bellows  •  A/D or Drag Prism: Rotate  •  W/S or Drag Stalk: Raise/Lower  •  E or Eyepiece: Inspect  •  R: Reset",
     LOGICAL_WIDTH / 2,
-    LOGICAL_HEIGHT - 24
+    LOGICAL_HEIGHT - 22
   );
 }
 
@@ -834,42 +1074,150 @@ function render(ctx, state) {
   drawForgeHoodAndHearth(ctx, state);
   drawCharcoalBed(ctx, state);
   drawBellows(ctx, state);
+  drawPeriscopeAndCorridors(ctx, state);
   drawAnvilAndQuenchBarrel(ctx, state);
   drawEmbers(ctx, state);
   drawAtmosphereAndHud(ctx, state);
 }
 
+function getLogicalPoint(canvas, event) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: ((event.clientX - rect.left) / rect.width) * LOGICAL_WIDTH,
+    y: ((event.clientY - rect.top) / rect.height) * LOGICAL_HEIGHT,
+  };
+}
+
+function hitTestControl(pt, state) {
+  const geo = getPeriscopeGeometry(state);
+
+  // Eyepiece circle
+  if (Math.hypot(pt.x - geo.eyepieceX, pt.y - geo.eyepieceY) <= 24) {
+    return "eyepiece";
+  }
+  // Prism head circle
+  if (Math.hypot(pt.x - geo.prismX, pt.y - geo.prismY) <= 32) {
+    return "prism";
+  }
+  // Stalk vertical column
+  if (
+    Math.abs(pt.x - geo.baseX) <= 22 &&
+    pt.y >= geo.topY &&
+    pt.y <= geo.baseY + 12
+  ) {
+    return "stalk";
+  }
+  // Bellows area
+  if (pt.x >= 175 && pt.x <= BELLOWS_PIVOT_X + 20 && pt.y >= 340 && pt.y <= 520) {
+    return "bellows";
+  }
+  return null;
+}
+
 /**
- * Binds keyboard and pointer controls to pump the bellows.
+ * Binds keyboard and pointer controls to rotate prism, move stalk,
+ * inspect corridors, and pump the bellows.
  */
 function bindInput(canvas, state) {
-  const startPump = (e) => {
-    if (e.code === "Space" || e.code === "ArrowDown") {
+  window.addEventListener("keydown", (e) => {
+    state.keys[e.code] = true;
+
+    if (
+      e.code === "Space" ||
+      e.code === "ArrowUp" ||
+      e.code === "ArrowDown" ||
+      e.code === "ArrowLeft" ||
+      e.code === "ArrowRight"
+    ) {
       e.preventDefault();
-      state.isPumping = true;
     }
-  };
-  const stopPump = (e) => {
-    if (e.code === "Space" || e.code === "ArrowDown") {
+
+    if (e.code === "Space") {
+      state.isPumping = true;
+    } else if (e.code === "KeyE" && !e.repeat) {
+      state.inspectMode = !state.inspectMode;
+    } else if (e.code === "KeyR" && !e.repeat) {
+      state.prismAngle = -0.22;
+      state.stalkHeight = 0.55;
+      state.inspectMode = false;
+    }
+  });
+
+  window.addEventListener("keyup", (e) => {
+    state.keys[e.code] = false;
+    if (e.code === "Space") {
       state.isPumping = false;
     }
-  };
+  });
 
-  window.addEventListener("keydown", startPump);
-  window.addEventListener("keyup", stopPump);
   window.addEventListener("blur", () => {
     state.isPumping = false;
+    state.activeDrag = null;
+    state.keys = {};
   });
 
-  canvas.addEventListener("pointerdown", () => {
-    state.isPumping = true;
+  canvas.addEventListener("pointermove", (e) => {
+    const pt = getLogicalPoint(canvas, e);
+    state.pointer = pt;
+
+    if (state.activeDrag === "prism") {
+      const geo = getPeriscopeGeometry(state);
+      const angle = Math.atan2(pt.y - geo.prismY, pt.x - geo.prismX);
+      state.prismAngle = Math.max(-1.15, Math.min(1.05, angle));
+      return;
+    }
+    if (state.activeDrag === "stalk") {
+      const minTop = PERISCOPE_BASE_Y - 235;
+      const maxTop = PERISCOPE_BASE_Y - 90;
+      const ratio = (maxTop - pt.y) / (maxTop - minTop);
+      state.stalkHeight = Math.max(0, Math.min(1, ratio));
+      return;
+    }
+
+    state.hoveredControl = hitTestControl(pt, state);
+    canvas.style.cursor = state.hoveredControl ? "pointer" : "default";
   });
+
+  canvas.addEventListener("pointerdown", (e) => {
+    const pt = getLogicalPoint(canvas, e);
+    state.pointer = pt;
+    const hit = hitTestControl(pt, state);
+
+    if (hit === "eyepiece") {
+      state.inspectMode = !state.inspectMode;
+    } else if (hit === "prism") {
+      state.activeDrag = "prism";
+    } else if (hit === "stalk") {
+      state.activeDrag = "stalk";
+    } else {
+      state.activeDrag = "bellows";
+      state.isPumping = true;
+    }
+  });
+
   window.addEventListener("pointerup", () => {
     state.isPumping = false;
+    state.activeDrag = null;
   });
+
   window.addEventListener("pointercancel", () => {
     state.isPumping = false;
+    state.activeDrag = null;
   });
+
+  canvas.addEventListener(
+    "wheel",
+    (e) => {
+      if (state.hoveredControl === "prism" || state.inspectMode) {
+        e.preventDefault();
+        state.prismAngle = Math.max(
+          -1.15,
+          Math.min(1.05, state.prismAngle + Math.sign(e.deltaY) * 0.08)
+        );
+      }
+    },
+    { passive: false }
+  );
 }
 
 /**
