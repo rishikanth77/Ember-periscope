@@ -849,23 +849,67 @@ function getPeriscopeGeometry(state) {
 
 function drawPeriscopeAndCorridors(ctx, state) {
   const geo = getPeriscopeGeometry(state);
+  const intakeX = FORGE_CENTER_X + 195;
+  const intakeY = HEARTH_TOP_Y - 2;
+  const relayX = geo.baseX;
+  const relayY = geo.baseY + 8;
 
-  // Draw subtle corridor inspection targets in the right dark bay
+  // 1. Cinder-hearth optical intake conduit connecting forge hearth -> periscope base
+  ctx.save();
+  ctx.strokeStyle = "#26282e";
+  ctx.lineWidth = 18;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.moveTo(intakeX, intakeY);
+  ctx.lineTo(intakeX + 34, intakeY);
+  ctx.lineTo(relayX, relayY + 18);
+  ctx.stroke();
+
+  // Inner brass/ember optical core showing heat-fed illumination
+  const conduitGlow = 0.25 + state.heat * 0.65;
+  ctx.strokeStyle = state.inspectMode
+    ? `rgba(125, 232, 255, ${conduitGlow})`
+    : `rgba(255, 148, 52, ${conduitGlow})`;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(intakeX, intakeY);
+  ctx.lineTo(intakeX + 34, intakeY);
+  ctx.lineTo(relayX, relayY + 18);
+  ctx.stroke();
+  ctx.restore();
+
+  // 2. Corridor inspection targets (optical nodes in the dark bay)
+  let nextTarget = null;
   for (const target of CORRIDOR_TARGETS) {
+    if (!state.discovered[target.id] && !nextTarget) {
+      nextTarget = target;
+    }
     const isFocused = state.inspectedId === target.id;
     const isDiscovered = Boolean(state.discovered[target.id]);
-    const glowAlpha = isFocused ? 0.92 : isDiscovered ? 0.5 : 0.16;
+    const glowAlpha = isFocused ? 0.96 : isDiscovered ? 0.58 : 0.22;
 
     ctx.save();
+    // Outer ring
     ctx.strokeStyle = isFocused
       ? `rgba(120, 235, 255, ${glowAlpha})`
       : isDiscovered
         ? `rgba(255, 198, 108, ${glowAlpha})`
         : `rgba(180, 190, 210, ${glowAlpha})`;
-    ctx.lineWidth = isFocused ? 2.5 : 1.5;
+    ctx.lineWidth = isFocused ? 2.6 : 1.5;
     ctx.beginPath();
-    ctx.arc(target.x, target.y, isFocused ? 20 : 14, 0, Math.PI * 2);
+    ctx.arc(target.x, target.y, isFocused ? 21 : 14, 0, Math.PI * 2);
     ctx.stroke();
+
+    // Inner optical node core
+    ctx.fillStyle = isFocused
+      ? "rgba(185, 248, 255, 0.95)"
+      : isDiscovered
+        ? "rgba(255, 205, 120, 0.72)"
+        : "rgba(160, 175, 195, 0.3)";
+    ctx.beginPath();
+    ctx.arc(target.x, target.y, isFocused ? 5.5 : 3.5, 0, Math.PI * 2);
+    ctx.fill();
 
     if (isFocused || isDiscovered) {
       ctx.fillStyle = isFocused
@@ -873,14 +917,14 @@ function drawPeriscopeAndCorridors(ctx, state) {
         : "rgba(255, 215, 145, 0.72)";
       ctx.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
       ctx.textAlign = "center";
-      ctx.fillText(target.label, target.x, target.y - 26);
+      ctx.fillText(target.label, target.x, target.y - 28);
     }
     ctx.restore();
   }
 
-  // Optical inspection sightline beam emitted from the prism
-  const beamLen = 340;
-  const beamSpread = state.inspectMode ? 0.24 : 0.17;
+  // 3. Optical inspection sightline beam emitted from the prism
+  const beamLen = 355;
+  const beamSpread = state.inspectMode ? 0.23 : 0.16;
   const a1 = state.prismAngle - beamSpread;
   const a2 = state.prismAngle + beamSpread;
 
@@ -893,7 +937,7 @@ function drawPeriscopeAndCorridors(ctx, state) {
     beamLen
   );
   if (state.inspectMode) {
-    beamGrad.addColorStop(0, "rgba(140, 240, 255, 0.55)");
+    beamGrad.addColorStop(0, "rgba(140, 240, 255, 0.56)");
     beamGrad.addColorStop(0.55, "rgba(100, 215, 240, 0.22)");
     beamGrad.addColorStop(1, "rgba(100, 215, 240, 0)");
   } else {
@@ -909,15 +953,60 @@ function drawPeriscopeAndCorridors(ctx, state) {
   ctx.arc(geo.prismX, geo.prismY, beamLen, a1, a2);
   ctx.closePath();
   ctx.fill();
+
+  // Dashed alignment lock line when focused on a corridor node
+  if (state.inspectedId) {
+    const focused = CORRIDOR_TARGETS.find((t) => t.id === state.inspectedId);
+    if (focused) {
+      ctx.strokeStyle = "rgba(145, 245, 255, 0.7)";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.moveTo(geo.prismX, geo.prismY);
+      ctx.lineTo(focused.x, focused.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
   ctx.restore();
 
-  // Mounting bracket connecting periscope to workshop wall
-  ctx.fillStyle = "#26282e";
-  ctx.fillRect(geo.baseX - 18, geo.baseY + 26, 36, FLOOR_Y - (geo.baseY + 26));
+  // 4. Mounting pedestal connecting periscope base solidly to the floor
+  ctx.fillStyle = "#202228";
+  ctx.fillRect(geo.baseX - 20, geo.baseY + 26, 40, FLOOR_Y - (geo.baseY + 26));
+  ctx.fillStyle = "#32353e";
+  ctx.fillRect(geo.baseX - 30, FLOOR_Y - 14, 60, 14);
   ctx.fillStyle = "#3a3d46";
-  ctx.fillRect(geo.baseX - 24, geo.baseY - 4, 48, 32);
+  ctx.fillRect(geo.baseX - 26, geo.baseY - 8, 52, 36);
 
-  // Brass telescoping stalk
+  // 5. Stalk elevation ruler (directional indicator on left of stalk)
+  const rulerX = geo.baseX - 24;
+  const minTopY = PERISCOPE_BASE_Y - 235;
+  const maxTopY = PERISCOPE_BASE_Y - 90;
+  ctx.save();
+  ctx.strokeStyle = "rgba(210, 180, 125, 0.35)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(rulerX, minTopY);
+  ctx.lineTo(rulerX, maxTopY);
+  ctx.stroke();
+  for (let i = 0; i <= 4; i++) {
+    const ty = maxTopY - (i / 4) * (maxTopY - minTopY);
+    ctx.beginPath();
+    ctx.moveTo(rulerX - 5, ty);
+    ctx.lineTo(rulerX + 2, ty);
+    ctx.stroke();
+  }
+  // Elevation pointer triangle
+  ctx.fillStyle = state.inspectMode ? "#8ff0ff" : "#e3bf7b";
+  ctx.beginPath();
+  ctx.moveTo(rulerX + 5, geo.topY);
+  ctx.lineTo(rulerX - 3, geo.topY - 4);
+  ctx.lineTo(rulerX - 3, geo.topY + 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // 6. Brass telescoping stalk
   const stalkHover = state.hoveredControl === "stalk" || state.activeDrag === "stalk";
   const stalkGrad = ctx.createLinearGradient(geo.baseX - 10, 0, geo.baseX + 10, 0);
   stalkGrad.addColorStop(0, stalkHover ? "#9d7f4b" : "#5e4a2c");
@@ -926,15 +1015,23 @@ function drawPeriscopeAndCorridors(ctx, state) {
   ctx.fillStyle = stalkGrad;
   ctx.fillRect(geo.baseX - 10, geo.topY, 20, geo.baseY - geo.topY);
 
+  // Inner optical vertical channel glowing up the stalk
+  ctx.fillStyle = state.inspectMode
+    ? "rgba(130, 238, 255, 0.55)"
+    : `rgba(255, 168, 72, ${0.22 + state.heat * 0.35})`;
+  ctx.fillRect(geo.baseX - 2, geo.topY + 14, 4, geo.baseY - geo.topY - 14);
+
   // Stalk collar rings
   ctx.fillStyle = "#2c2f36";
-  ctx.fillRect(geo.baseX - 14, geo.baseY - 12, 28, 8);
-  ctx.fillRect(geo.baseX - 13, geo.topY + 28, 26, 7);
+  ctx.fillRect(geo.baseX - 14, geo.baseY - 14, 28, 8);
+  ctx.fillRect(geo.baseX - 13, geo.topY + 26, 26, 7);
 
-  // Eyepiece arm on left of base
+  // 7. Eyepiece arm seamlessly seated into base housing
   const eyeHover = state.hoveredControl === "eyepiece" || state.inspectMode;
+  ctx.fillStyle = "#2b2e35";
+  ctx.fillRect(geo.eyepieceX + 2, geo.eyepieceY - 10, 42, 20);
   ctx.fillStyle = eyeHover ? "#c9a462" : "#7d6238";
-  ctx.fillRect(geo.eyepieceX, geo.eyepieceY - 8, 42, 16);
+  ctx.fillRect(geo.eyepieceX, geo.eyepieceY - 7, 42, 14);
   ctx.fillStyle = eyeHover ? "#7ae6ff" : "#3a5f6b";
   ctx.beginPath();
   ctx.arc(geo.eyepieceX, geo.eyepieceY, 11, 0, Math.PI * 2);
@@ -943,10 +1040,40 @@ function drawPeriscopeAndCorridors(ctx, state) {
   ctx.lineWidth = 3;
   ctx.stroke();
 
-  // Rotating optical prism head
-  const prismHover = state.hoveredControl === "prism" || state.activeDrag === "prism";
+  // 8. Directional protractor arc around the rotating prism head
   ctx.save();
   ctx.translate(geo.prismX, geo.prismY);
+  ctx.strokeStyle = "rgba(220, 190, 130, 0.28)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(0, 0, 34, -1.15, 1.05);
+  ctx.stroke();
+
+  // Degree tick marks
+  for (let a = -1.0; a <= 1.0; a += 0.5) {
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 30, Math.sin(a) * 30);
+    ctx.lineTo(Math.cos(a) * 37, Math.sin(a) * 37);
+    ctx.stroke();
+  }
+
+  // Directional guide chevron pointing toward the next unscanned corridor node
+  if (nextTarget) {
+    const dirAngle = Math.atan2(nextTarget.y - geo.prismY, nextTarget.x - geo.prismX);
+    ctx.save();
+    ctx.rotate(dirAngle);
+    ctx.fillStyle = "rgba(255, 204, 112, 0.8)";
+    ctx.beginPath();
+    ctx.moveTo(46, 0);
+    ctx.lineTo(39, -5);
+    ctx.lineTo(39, 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Rotating optical prism head
+  const prismHover = state.hoveredControl === "prism" || state.activeDrag === "prism";
   ctx.rotate(state.prismAngle);
 
   // Housing
@@ -968,6 +1095,29 @@ function drawPeriscopeAndCorridors(ctx, state) {
   ctx.fill();
 
   ctx.restore();
+
+  // 9. Optical junction nodes (Intake & Base Relay)
+  const nodes = [
+    { x: intakeX, y: intakeY, active: state.heat > 0.35 },
+    { x: relayX, y: relayY, active: true },
+  ];
+  for (const n of nodes) {
+    ctx.fillStyle = "#1b1d22";
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#b8904f";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = state.inspectMode
+      ? "#8ff0ff"
+      : n.active
+        ? "#ffae52"
+        : "#6a4c32";
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
 }
 
 function drawAtmosphereAndHud(ctx, state) {
