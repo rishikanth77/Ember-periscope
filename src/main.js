@@ -1795,7 +1795,7 @@ function drawAtmosphereAndHud(ctx, state) {
   ctx.fillStyle = "rgba(242, 229, 213, 0.85)";
   ctx.font = "600 18px system-ui, sans-serif";
   ctx.textAlign = "left";
-  ctx.fillText("Ember Periscope", 28, 34);
+  ctx.fillText("Ember Periscope  —  Level 1: Bellows Repository", 28, 34);
 
   const degA = Math.round((state.prismAngle * 180) / Math.PI);
   const degB = Math.round((state.relayAngle * 180) / Math.PI);
@@ -1824,6 +1824,19 @@ function drawAtmosphereAndHud(ctx, state) {
   ctx.strokeStyle = "rgba(242, 229, 213, 0.35)";
   ctx.lineWidth = 1;
   ctx.strokeRect(barX, barY, barW, barH);
+
+  // Level 1 introductory objective hint
+  ctx.fillStyle = state.nodesLinked
+    ? "rgba(130, 255, 205, 0.78)"
+    : "rgba(255, 210, 125, 0.78)";
+  ctx.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
+  ctx.fillText(
+    state.nodesLinked
+      ? "OBJECTIVE: Rotate Node B to reveal safe corridors (avoid sentries & drafts)"
+      : "OBJECTIVE: Aim Node A (Prism) at Node B (Relay) to link the optical beam",
+    28,
+    92
+  );
 
   // Subtle end-state banner (victory or hazard breach)
   if (state.gameStatus !== "playing") {
