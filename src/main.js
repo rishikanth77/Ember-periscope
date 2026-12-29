@@ -194,6 +194,13 @@ function createInitialState() {
     emberSpawnAccum: 0,
     smokeSpawnAccum: 0,
 
+    // Gravity shifting mechanic (rotates 90° clockwise every 5th player action)
+    actionCount: 0,
+    gravityIndex: 0, // 0=Down, 1=Left, 2=Up, 3=Right
+    gravityAngle: 0, // smoothly interpolated radians
+    targetGravityAngle: 0,
+    gravityFlash: 0, // 0..1 brief visual cue on shift
+
     // Player interaction & two-node periscope mechanism state
     selectedNode: "primary", // 'primary' (Node A) | 'relay' (Node B)
     prismAngle: -0.22, // smoothly interpolated display angle (radians)
@@ -247,12 +254,17 @@ function resizeCanvas(canvas, ctx, state) {
 
 function spawnEmber(state, burst = false) {
   const spread = burst ? 115 : 140;
-  const speedY = burst ? 110 + Math.random() * 190 : 40 + Math.random() * 95;
+  const speed = burst ? 110 + Math.random() * 190 : 40 + Math.random() * 95;
+  // Rise opposite the current gravity vector
+  const gx = -Math.sin(state.gravityAngle);
+  const gy = Math.cos(state.gravityAngle);
+  const upX = -gx;
+  const upY = -gy;
   state.embers.push({
     x: FORGE_CENTER_X + (Math.random() * 2 - 1) * spread,
     y: HEARTH_TOP_Y - Math.random() * 18,
-    vx: (burst ? 45 : 0) + (Math.random() * 2 - 1) * (burst ? 110 : 45),
-    vy: -speedY,
+    vx: upX * speed + (Math.random() * 2 - 1) * (burst ? 95 : 40),
+    vy: upY * speed + (Math.random() * 2 - 1) * (burst ? 55 : 22),
     size: 1.5 + Math.random() * (burst ? 3.5 : 2.6),
     life: 0,
     maxLife: 0.9 + Math.random() * 1.4,
@@ -261,15 +273,30 @@ function spawnEmber(state, burst = false) {
 }
 
 function spawnSmoke(state) {
+  const speed = 38 + Math.random() * 44;
+  const gx = -Math.sin(state.gravityAngle);
+  const gy = Math.cos(state.gravityAngle);
   state.smoke.push({
     x: FORGE_CENTER_X + (Math.random() * 2 - 1) * 110,
     y: HEARTH_TOP_Y - 26,
-    vx: (Math.random() * 2 - 1) * 16,
-    vy: -(38 + Math.random() * 44),
+    vx: -gx * speed + (Math.random() * 2 - 1) * 16,
+    vy: -gy * speed + (Math.random() * 2 - 1) * 10,
     size: 20 + Math.random() * 26,
     life: 0,
     maxLife: 2.2 + Math.random() * 1.6,
   });
+}
+
+/**
+ * Registers a player action and rotates gravity 90° clockwise every 5th action.
+ */
+function registerAction(state) {
+  state.actionCount += 1;
+  if (state.actionCount % 5 === 0) {
+    state.gravityIndex = (state.gravityIndex + 1) % 4;
+    state.targetGravityAngle += Math.PI / 2;
+    state.gravityFlash = 1;
+  }
 }
 
 function spawnAirPuff(state, strength) {
@@ -289,6 +316,11 @@ function spawnAirPuff(state, strength) {
  */
 function update(state, dt) {
   state.elapsed += dt;
+
+  // Smooth gravity angle interpolation and shift flash decay
+  const gravSmooth = 1 - Math.exp(-7.5 * dt);
+  state.gravityAngle += (state.targetGravityAngle - state.gravityAngle) * gravSmooth;
+  state.gravityFlash = Math.max(0, state.gravityFlash - dt * 1.8);
 
   // Keyboard-driven periscope & two-node target controls
   const rotateSpeed = 1.65;
@@ -1658,6 +1690,49 @@ function drawAtmosphereAndHud(ctx, state) {
     LOGICAL_WIDTH / 2,
     LOGICAL_HEIGHT - 22
   );
+
+  // Top-right Gravity Shift Compass (rotates 90° clockwise every 5th action)
+  const cx = LOGICAL_WIDTH - 68;
+  const cy = 54;
+  const untilShift = 5 - (state.actionCount % 5);
+  const dirs = ["DOWN", "LEFT", "UP", "RIGHT"];
+
+  ctx.save();
+  ctx.fillStyle = state.gravityFlash > 0.1
+    ? `rgba(255, 175, 78, ${0.28 + state.gravityFlash * 0.4})`
+    : "rgba(18, 20, 26, 0.72)";
+  ctx.beginPath();
+  ctx.arc(cx, cy, 28, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = state.gravityFlash > 0.1 ? "#ffd078" : "rgba(210, 180, 125, 0.52)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Rotating gravity vector arrow (0 = down, 90° CW = left, 180° = up, 270° = right)
+  ctx.translate(cx, cy);
+  ctx.rotate(state.gravityAngle);
+  ctx.fillStyle = "#ffcb6b";
+  ctx.beginPath();
+  ctx.moveTo(0, 17);
+  ctx.lineTo(-7, 4);
+  ctx.lineTo(-2.5, 4);
+  ctx.lineTo(-2.5, -14);
+  ctx.lineTo(2.5, -14);
+  ctx.lineTo(2.5, 4);
+  ctx.lineTo(7, 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.textAlign = "right";
+  ctx.fillStyle = "rgba(242, 229, 213, 0.85)";
+  ctx.font = "600 12px ui-monospace, SFMono-Regular, Menlo, monospace";
+  ctx.fillText(`GRAV ${dirs[state.gravityIndex]}`, cx - 38, cy - 3);
+  ctx.fillStyle = untilShift === 1 ? "#ffd078" : "rgba(242, 229, 213, 0.55)";
+  ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+  ctx.fillText(`SHIFT IN ${untilShift}`, cx - 38, cy + 14);
+  ctx.restore();
 }
 
 /**
@@ -1734,17 +1809,33 @@ function bindInput(canvas, state) {
       e.preventDefault();
     }
 
-    if (e.code === "Space") {
+    if (e.code === "Space" && !e.repeat) {
       state.isPumping = true;
+      registerAction(state);
     } else if (e.code === "Tab" && !e.repeat) {
       state.selectedNode = state.selectedNode === "primary" ? "relay" : "primary";
+      registerAction(state);
     } else if (e.code === "KeyE" && !e.repeat) {
       state.inspectMode = !state.inspectMode;
+      registerAction(state);
     } else if (e.code === "KeyR" && !e.repeat) {
       state.targetPrismAngle = -0.22;
       state.targetRelayAngle = -0.21;
       state.targetStalkHeight = 0.55;
       state.inspectMode = false;
+      registerAction(state);
+    } else if (
+      !e.repeat &&
+      (e.code === "KeyA" ||
+        e.code === "KeyD" ||
+        e.code === "KeyW" ||
+        e.code === "KeyS" ||
+        e.code === "ArrowLeft" ||
+        e.code === "ArrowRight" ||
+        e.code === "ArrowUp" ||
+        e.code === "ArrowDown")
+    ) {
+      registerAction(state);
     }
   });
 
@@ -1795,17 +1886,22 @@ function bindInput(canvas, state) {
 
     if (hit === "eyepiece") {
       state.inspectMode = !state.inspectMode;
+      registerAction(state);
     } else if (hit === "prism") {
       state.selectedNode = "primary";
       state.activeDrag = "prism";
+      registerAction(state);
     } else if (hit === "relay") {
       state.selectedNode = "relay";
       state.activeDrag = "relay";
+      registerAction(state);
     } else if (hit === "stalk") {
       state.activeDrag = "stalk";
+      registerAction(state);
     } else {
       state.activeDrag = "bellows";
       state.isPumping = true;
+      registerAction(state);
     }
   });
 
