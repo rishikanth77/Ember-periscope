@@ -20,6 +20,38 @@ const CORRIDOR_TARGETS = [
   { id: "vault-arch", label: "Lower Vault Arch", angle: 0.81, x: 1150, y: 392 },
 ];
 
+// Workshop obstructions that can block optical routes between nodes & corridors.
+const CORRIDOR_OBSTACLES = [
+  { id: "slag-pillar", label: "Slag Pillar", x: 1074, y: 218, r: 18 },
+  { id: "chain-guard", label: "Chain Guard", x: 1104, y: 342, r: 16 },
+];
+
+/**
+ * Returns true if segment (x1,y1)-(x2,y2) intersects circle (cx,cy,r).
+ */
+function segmentIntersectsCircle(x1, y1, x2, y2, cx, cy, r) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(cx - x1, cy - y1) <= r;
+  const t = Math.max(0, Math.min(1, ((cx - x1) * dx + (cy - y1) * dy) / lenSq));
+  const px = x1 + t * dx;
+  const py = y1 + t * dy;
+  return Math.hypot(cx - px, cy - py) <= r;
+}
+
+/**
+ * Returns the first obstacle blocking the segment, or null if the route is clear.
+ */
+function findRouteObstruction(x1, y1, x2, y2) {
+  for (const obs of CORRIDOR_OBSTACLES) {
+    if (segmentIntersectsCircle(x1, y1, x2, y2, obs.x, obs.y, obs.r)) {
+      return obs;
+    }
+  }
+  return null;
+}
+
 /**
  * Deterministic pseudo-random helper for consistent brick/coal textures.
  */
@@ -133,6 +165,8 @@ function createInitialState() {
     targetStalkHeight: 0.55, // desired height from input
     inspectMode: false, // true when looking through eyepiece
     inspectedId: null,
+    corridorStatus: "UNLINKED", // 'UNLINKED' | 'SCANNING' | 'CLEAR' | 'OBSTRUCTED'
+    activeObstruction: null, // obstacle object blocking current beam
     discovered: {},
     corridorReveal: {}, // target.id -> 0..1 reveal progress
     hoveredControl: null, // 'bellows' | 'prism' | 'relay' | 'stalk' | 'eyepiece' | null
@@ -251,10 +285,14 @@ function update(state, dt) {
   // Check if Node A (Primary Prism) beam strikes Node B (Relay Mirror)
   const geo = getPeriscopeGeometry(state);
   const angleToRelay = Math.atan2(RELAY_NODE.y - geo.prismY, RELAY_NODE.x - geo.prismX);
-  state.nodesLinked = Math.abs(state.prismAngle - angleToRelay) < 0.24;
+  const linkObs = findRouteObstruction(geo.prismX, geo.prismY, RELAY_NODE.x, RELAY_NODE.y);
+  state.nodesLinked = Math.abs(state.prismAngle - angleToRelay) < 0.24 && !linkObs;
 
-  // When both nodes are linked, Node B's beam can reveal safe corridors
+  // When both nodes are linked, check whether Node B's beam hits a clear or obstructed route
   state.inspectedId = null;
+  state.activeObstruction = linkObs;
+  state.corridorStatus = state.nodesLinked ? "SCANNING" : linkObs ? "OBSTRUCTED" : "UNLINKED";
+
   for (const target of CORRIDOR_TARGETS) {
     const angleDiff = Math.abs(state.relayAngle - target.angle);
     const aligned = state.nodesLinked && angleDiff < 0.28;
@@ -262,11 +300,21 @@ function update(state, dt) {
 
     if (aligned) {
       state.inspectedId = target.id;
-      const fillRate = state.inspectMode ? 1.5 : 0.82;
-      const next = Math.min(1, prev + fillRate * dt);
-      state.corridorReveal[target.id] = next;
-      if (next >= 1) {
-        state.discovered[target.id] = true;
+      const obs = findRouteObstruction(RELAY_NODE.x, RELAY_NODE.y, target.x, target.y);
+      if (obs) {
+        state.activeObstruction = obs;
+        state.corridorStatus = "OBSTRUCTED";
+        if (!state.discovered[target.id]) {
+          state.corridorReveal[target.id] = Math.max(0, prev - 0.5 * dt);
+        }
+      } else {
+        state.corridorStatus = "CLEAR";
+        const fillRate = state.inspectMode ? 1.5 : 0.82;
+        const next = Math.min(1, prev + fillRate * dt);
+        state.corridorReveal[target.id] = next;
+        if (next >= 1) {
+          state.discovered[target.id] = true;
+        }
       }
     } else if (!state.discovered[target.id]) {
       state.corridorReveal[target.id] = Math.max(0, prev - 0.32 * dt);
@@ -1073,15 +1121,53 @@ function drawPeriscopeAndCorridors(ctx, state) {
   if (state.inspectedId) {
     const focused = CORRIDOR_TARGETS.find((t) => t.id === state.inspectedId);
     if (focused) {
-      ctx.strokeStyle = "rgba(130, 255, 210, 0.78)";
+      const obs = state.activeObstruction;
+      ctx.strokeStyle = obs
+        ? "rgba(255, 108, 84, 0.88)"
+        : "rgba(130, 255, 210, 0.78)";
       ctx.lineWidth = 1.8;
       ctx.setLineDash([6, 5]);
       ctx.beginPath();
       ctx.moveTo(RELAY_NODE.x, RELAY_NODE.y);
-      ctx.lineTo(focused.x, focused.y);
+      ctx.lineTo(obs ? obs.x : focused.x, obs ? obs.y : focused.y);
       ctx.stroke();
       ctx.setLineDash([]);
     }
+  }
+
+  // Draw corridor obstructions with hazard glow when blocking the active route
+  for (const obs of CORRIDOR_OBSTACLES) {
+    const isBlocking = state.activeObstruction && state.activeObstruction.id === obs.id;
+    ctx.save();
+    ctx.fillStyle = isBlocking ? "#4d231d" : "#25262b";
+    ctx.beginPath();
+    ctx.arc(obs.x, obs.y, obs.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = isBlocking
+      ? "rgba(255, 105, 82, 0.95)"
+      : "rgba(140, 120, 105, 0.55)";
+    ctx.lineWidth = isBlocking ? 3 : 1.5;
+    ctx.stroke();
+
+    // Subtle X marker inside obstruction
+    ctx.strokeStyle = isBlocking
+      ? "rgba(255, 165, 130, 0.92)"
+      : "rgba(160, 145, 135, 0.45)";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(obs.x - 6, obs.y - 6);
+    ctx.lineTo(obs.x + 6, obs.y + 6);
+    ctx.moveTo(obs.x + 6, obs.y - 6);
+    ctx.lineTo(obs.x - 6, obs.y + 6);
+    ctx.stroke();
+
+    if (isBlocking) {
+      ctx.fillStyle = "rgba(255, 130, 108, 0.95)";
+      ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("OBSTRUCTED", obs.x, obs.y - obs.r - 8);
+    }
+    ctx.restore();
   }
   ctx.restore();
 
@@ -1338,7 +1424,7 @@ function drawAtmosphereAndHud(ctx, state) {
   ctx.fillStyle = "rgba(242, 229, 213, 0.56)";
   ctx.font = "13px ui-monospace, SFMono-Regular, Menlo, monospace";
   ctx.fillText(
-    `HEAT ${Math.round(state.heat * 100)}%  |  NODE A ${degA}°  |  NODE B ${degB}° [${linkLabel}]  |  SCANNED ${foundCount}/${CORRIDOR_TARGETS.length}  |  FPS ${state.fps}`,
+    `HEAT ${Math.round(state.heat * 100)}%  |  NODE A ${degA}°  |  NODE B ${degB}° [${linkLabel}]  |  ROUTE ${state.corridorStatus}  |  SCANNED ${foundCount}/${CORRIDOR_TARGETS.length}  |  FPS ${state.fps}`,
     28,
     56
   );
