@@ -26,6 +26,46 @@ const CORRIDOR_OBSTACLES = [
   { id: "chain-guard", label: "Chain Guard", x: 1104, y: 342, r: 16 },
 ];
 
+// Patrolling sentries moving along workshop corridor paths.
+function createSentries() {
+  return [
+    {
+      id: "flue-sentry",
+      label: "Flue Sentry",
+      x: 1040,
+      y: 178,
+      r: 14,
+      detectRadius: 46,
+      startX: 1020,
+      startY: 178,
+      endX: 1215,
+      endY: 178,
+      t: 0.15,
+      dir: 1,
+      speed: 0.34,
+      facing: 0,
+      alerted: false,
+    },
+    {
+      id: "vault-sentry",
+      label: "Vault Sentry",
+      x: 1188,
+      y: 310,
+      r: 14,
+      detectRadius: 46,
+      startX: 1188,
+      startY: 250,
+      endX: 1188,
+      endY: 432,
+      t: 0.35,
+      dir: 1,
+      speed: 0.28,
+      facing: Math.PI / 2,
+      alerted: false,
+    },
+  ];
+}
+
 /**
  * Returns true if segment (x1,y1)-(x2,y2) intersects circle (cx,cy,r).
  */
@@ -167,6 +207,8 @@ function createInitialState() {
     inspectedId: null,
     corridorStatus: "UNLINKED", // 'UNLINKED' | 'SCANNING' | 'CLEAR' | 'OBSTRUCTED'
     activeObstruction: null, // obstacle object blocking current beam
+    sentries: createSentries(),
+    sentryAlert: false,
     discovered: {},
     corridorReveal: {}, // target.id -> 0..1 reveal progress
     hoveredControl: null, // 'bellows' | 'prism' | 'relay' | 'stalk' | 'eyepiece' | null
@@ -282,15 +324,37 @@ function update(state, dt) {
   state.relayAngle += (state.targetRelayAngle - state.relayAngle) * smooth;
   state.stalkHeight += (state.targetStalkHeight - state.stalkHeight) * smooth;
 
+  // Update patrolling sentries along their corridor paths
+  for (const sentry of state.sentries) {
+    sentry.t += sentry.dir * sentry.speed * dt;
+    if (sentry.t >= 1) {
+      sentry.t = 1;
+      sentry.dir = -1;
+    } else if (sentry.t <= 0) {
+      sentry.t = 0;
+      sentry.dir = 1;
+    }
+    const nextX = sentry.startX + (sentry.endX - sentry.startX) * sentry.t;
+    const nextY = sentry.startY + (sentry.endY - sentry.startY) * sentry.t;
+    sentry.facing = Math.atan2(
+      (sentry.endY - sentry.startY) * sentry.dir,
+      (sentry.endX - sentry.startX) * sentry.dir
+    );
+    sentry.x = nextX;
+    sentry.y = nextY;
+    sentry.alerted = false;
+  }
+
   // Check if Node A (Primary Prism) beam strikes Node B (Relay Mirror)
   const geo = getPeriscopeGeometry(state);
   const angleToRelay = Math.atan2(RELAY_NODE.y - geo.prismY, RELAY_NODE.x - geo.prismX);
   const linkObs = findRouteObstruction(geo.prismX, geo.prismY, RELAY_NODE.x, RELAY_NODE.y);
   state.nodesLinked = Math.abs(state.prismAngle - angleToRelay) < 0.24 && !linkObs;
 
-  // When both nodes are linked, check whether Node B's beam hits a clear or obstructed route
+  // When both nodes are linked, check whether Node B's beam hits a clear, obstructed, or sentry-guarded route
   state.inspectedId = null;
   state.activeObstruction = linkObs;
+  state.sentryAlert = false;
   state.corridorStatus = state.nodesLinked ? "SCANNING" : linkObs ? "OBSTRUCTED" : "UNLINKED";
 
   for (const target of CORRIDOR_TARGETS) {
@@ -301,7 +365,33 @@ function update(state, dt) {
     if (aligned) {
       state.inspectedId = target.id;
       const obs = findRouteObstruction(RELAY_NODE.x, RELAY_NODE.y, target.x, target.y);
-      if (obs) {
+
+      // Check sentry collision / detection zone against the active beam
+      let hitSentry = null;
+      for (const sentry of state.sentries) {
+        if (
+          segmentIntersectsCircle(
+            RELAY_NODE.x,
+            RELAY_NODE.y,
+            target.x,
+            target.y,
+            sentry.x,
+            sentry.y,
+            sentry.detectRadius * 0.72
+          )
+        ) {
+          sentry.alerted = true;
+          hitSentry = sentry;
+        }
+      }
+
+      if (hitSentry) {
+        state.sentryAlert = true;
+        state.corridorStatus = "ALERT";
+        if (!state.discovered[target.id]) {
+          state.corridorReveal[target.id] = Math.max(0, prev - 0.65 * dt);
+        }
+      } else if (obs) {
         state.activeObstruction = obs;
         state.corridorStatus = "OBSTRUCTED";
         if (!state.discovered[target.id]) {
@@ -1166,6 +1256,75 @@ function drawPeriscopeAndCorridors(ctx, state) {
       ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
       ctx.textAlign = "center";
       ctx.fillText("OBSTRUCTED", obs.x, obs.y - obs.r - 8);
+    }
+    ctx.restore();
+  }
+
+  // Draw patrolling sentries, their patrol tracks, and detection cones
+  for (const sentry of state.sentries) {
+    ctx.save();
+    // Patrol rail/path
+    ctx.strokeStyle = "rgba(180, 165, 150, 0.16)";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath();
+    ctx.moveTo(sentry.startX, sentry.startY);
+    ctx.lineTo(sentry.endX, sentry.endY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Detection zone cone
+    const coneSpread = 0.48;
+    const coneGrad = ctx.createRadialGradient(
+      sentry.x,
+      sentry.y,
+      4,
+      sentry.x,
+      sentry.y,
+      sentry.detectRadius
+    );
+    if (sentry.alerted) {
+      coneGrad.addColorStop(0, "rgba(255, 78, 62, 0.55)");
+      coneGrad.addColorStop(1, "rgba(255, 78, 62, 0)");
+    } else {
+      coneGrad.addColorStop(0, "rgba(255, 165, 68, 0.30)");
+      coneGrad.addColorStop(1, "rgba(255, 165, 68, 0)");
+    }
+    ctx.fillStyle = coneGrad;
+    ctx.beginPath();
+    ctx.moveTo(sentry.x, sentry.y);
+    ctx.arc(
+      sentry.x,
+      sentry.y,
+      sentry.detectRadius,
+      sentry.facing - coneSpread,
+      sentry.facing + coneSpread
+    );
+    ctx.closePath();
+    ctx.fill();
+
+    // Sentry metallic chassis
+    ctx.fillStyle = sentry.alerted ? "#6e231c" : "#2e323b";
+    ctx.beginPath();
+    ctx.arc(sentry.x, sentry.y, sentry.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = sentry.alerted ? "#ff6854" : "#9c7c48";
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // Glowing eye/visor facing travel direction
+    const ex = sentry.x + Math.cos(sentry.facing) * 6;
+    const ey = sentry.y + Math.sin(sentry.facing) * 6;
+    ctx.fillStyle = sentry.alerted ? "#ffae9c" : "#ffcb6b";
+    ctx.beginPath();
+    ctx.arc(ex, ey, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (sentry.alerted) {
+      ctx.fillStyle = "rgba(255, 128, 108, 0.95)";
+      ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("DETECTED!", sentry.x, sentry.y - sentry.r - 8);
     }
     ctx.restore();
   }
