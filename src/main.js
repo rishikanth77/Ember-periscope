@@ -122,11 +122,14 @@ function createInitialState() {
     smokeSpawnAccum: 0,
 
     // Player interaction & periscope mechanism state
-    prismAngle: -0.22, // radians (-1.1 to +1.0)
-    stalkHeight: 0.55, // 0 = retracted, 1 = extended
+    prismAngle: -0.22, // smoothly interpolated display angle (radians)
+    targetPrismAngle: -0.22, // desired angle from input
+    stalkHeight: 0.55, // smoothly interpolated height (0..1)
+    targetStalkHeight: 0.55, // desired height from input
     inspectMode: false, // true when looking through eyepiece
     inspectedId: null,
     discovered: {},
+    corridorReveal: {}, // target.id -> 0..1 reveal progress
     hoveredControl: null, // 'bellows' | 'prism' | 'stalk' | 'eyepiece' | null
     activeDrag: null, // 'bellows' | 'prism' | 'stalk' | null
     keys: {},
@@ -206,36 +209,48 @@ function spawnAirPuff(state, strength) {
 function update(state, dt) {
   state.elapsed += dt;
 
-  // Keyboard-driven periscope & prism controls
-  const rotateSpeed = 1.45;
+  // Keyboard-driven periscope & prism target controls
+  const rotateSpeed = 1.65;
   if (state.keys.KeyA || state.keys.ArrowLeft) {
-    state.prismAngle -= rotateSpeed * dt;
+    state.targetPrismAngle -= rotateSpeed * dt;
   }
   if (state.keys.KeyD || state.keys.ArrowRight) {
-    state.prismAngle += rotateSpeed * dt;
+    state.targetPrismAngle += rotateSpeed * dt;
   }
-  state.prismAngle = Math.max(-1.15, Math.min(1.05, state.prismAngle));
+  state.targetPrismAngle = Math.max(-1.15, Math.min(1.05, state.targetPrismAngle));
 
-  const stalkSpeed = 0.72;
+  const stalkSpeed = 0.85;
   if (state.keys.KeyW || state.keys.ArrowUp) {
-    state.stalkHeight += stalkSpeed * dt;
+    state.targetStalkHeight += stalkSpeed * dt;
   }
   if (state.keys.KeyS || state.keys.ArrowDown) {
-    state.stalkHeight -= stalkSpeed * dt;
+    state.targetStalkHeight -= stalkSpeed * dt;
   }
-  state.stalkHeight = Math.max(0, Math.min(1, state.stalkHeight));
+  state.targetStalkHeight = Math.max(0, Math.min(1, state.targetStalkHeight));
 
-  // Check if the prism beam is aligned with a corridor target
+  // Smooth exponential damping for prism rotation & stalk elevation
+  const smooth = 1 - Math.exp(-10 * dt);
+  state.prismAngle += (state.targetPrismAngle - state.prismAngle) * smooth;
+  state.stalkHeight += (state.targetStalkHeight - state.stalkHeight) * smooth;
+
+  // Check if the prism beam is aligned with a corridor target and reveal safe corridors
   state.inspectedId = null;
   for (const target of CORRIDOR_TARGETS) {
     const angleDiff = Math.abs(state.prismAngle - target.angle);
     const stalkDiff = Math.abs(state.stalkHeight - target.stalk);
-    if (angleDiff < 0.22 && stalkDiff < 0.28) {
+    const aligned = angleDiff < 0.22 && stalkDiff < 0.28;
+    const prev = state.corridorReveal[target.id] || 0;
+
+    if (aligned) {
       state.inspectedId = target.id;
-      if (state.inspectMode) {
+      const fillRate = state.inspectMode ? 1.45 : 0.72;
+      const next = Math.min(1, prev + fillRate * dt);
+      state.corridorReveal[target.id] = next;
+      if (next >= 1) {
         state.discovered[target.id] = true;
       }
-      break;
+    } else if (!state.discovered[target.id]) {
+      state.corridorReveal[target.id] = Math.max(0, prev - 0.35 * dt);
     }
   }
 
@@ -887,37 +902,80 @@ function drawPeriscopeAndCorridors(ctx, state) {
     }
     const isFocused = state.inspectedId === target.id;
     const isDiscovered = Boolean(state.discovered[target.id]);
-    const glowAlpha = isFocused ? 0.96 : isDiscovered ? 0.58 : 0.22;
+    const reveal = state.corridorReveal[target.id] || 0;
+    const glowAlpha = isFocused ? 0.96 : isDiscovered ? 0.65 : 0.22;
 
     ctx.save();
+    // Revealed safe corridor passage beam extending past the node
+    if (reveal > 0.02) {
+      const corridorGrad = ctx.createRadialGradient(
+        target.x,
+        target.y,
+        6,
+        target.x,
+        target.y,
+        68 * (0.6 + reveal * 0.4)
+      );
+      corridorGrad.addColorStop(
+        0,
+        isDiscovered
+          ? `rgba(110, 245, 190, ${0.42 * reveal})`
+          : `rgba(120, 235, 255, ${0.34 * reveal})`
+      );
+      corridorGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = corridorGrad;
+      ctx.beginPath();
+      ctx.arc(target.x, target.y, 68, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     // Outer ring
-    ctx.strokeStyle = isFocused
-      ? `rgba(120, 235, 255, ${glowAlpha})`
-      : isDiscovered
-        ? `rgba(255, 198, 108, ${glowAlpha})`
+    ctx.strokeStyle = isDiscovered
+      ? `rgba(110, 245, 190, ${glowAlpha})`
+      : isFocused
+        ? `rgba(120, 235, 255, ${glowAlpha})`
         : `rgba(180, 190, 210, ${glowAlpha})`;
-    ctx.lineWidth = isFocused ? 2.6 : 1.5;
+    ctx.lineWidth = isFocused || isDiscovered ? 2.6 : 1.5;
     ctx.beginPath();
     ctx.arc(target.x, target.y, isFocused ? 21 : 14, 0, Math.PI * 2);
     ctx.stroke();
 
+    // Radial lock-on progress arc while aligning
+    if (reveal > 0 && !isDiscovered) {
+      ctx.strokeStyle = "#8ff0ff";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(
+        target.x,
+        target.y,
+        26,
+        -Math.PI / 2,
+        -Math.PI / 2 + reveal * Math.PI * 2
+      );
+      ctx.stroke();
+    }
+
     // Inner optical node core
-    ctx.fillStyle = isFocused
-      ? "rgba(185, 248, 255, 0.95)"
-      : isDiscovered
-        ? "rgba(255, 205, 120, 0.72)"
+    ctx.fillStyle = isDiscovered
+      ? "rgba(130, 255, 200, 0.95)"
+      : isFocused
+        ? "rgba(185, 248, 255, 0.95)"
         : "rgba(160, 175, 195, 0.3)";
     ctx.beginPath();
-    ctx.arc(target.x, target.y, isFocused ? 5.5 : 3.5, 0, Math.PI * 2);
+    ctx.arc(target.x, target.y, isFocused || isDiscovered ? 5.5 : 3.5, 0, Math.PI * 2);
     ctx.fill();
 
     if (isFocused || isDiscovered) {
-      ctx.fillStyle = isFocused
-        ? "rgba(185, 245, 255, 0.95)"
-        : "rgba(255, 215, 145, 0.72)";
+      ctx.fillStyle = isDiscovered
+        ? "rgba(140, 255, 205, 0.95)"
+        : "rgba(185, 245, 255, 0.95)";
       ctx.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
       ctx.textAlign = "center";
-      ctx.fillText(target.label, target.x, target.y - 28);
+      ctx.fillText(
+        isDiscovered ? `${target.label} [SAFE]` : target.label,
+        target.x,
+        target.y - 30
+      );
     }
     ctx.restore();
   }
@@ -1287,8 +1345,8 @@ function bindInput(canvas, state) {
     } else if (e.code === "KeyE" && !e.repeat) {
       state.inspectMode = !state.inspectMode;
     } else if (e.code === "KeyR" && !e.repeat) {
-      state.prismAngle = -0.22;
-      state.stalkHeight = 0.55;
+      state.targetPrismAngle = -0.22;
+      state.targetStalkHeight = 0.55;
       state.inspectMode = false;
     }
   });
@@ -1313,14 +1371,14 @@ function bindInput(canvas, state) {
     if (state.activeDrag === "prism") {
       const geo = getPeriscopeGeometry(state);
       const angle = Math.atan2(pt.y - geo.prismY, pt.x - geo.prismX);
-      state.prismAngle = Math.max(-1.15, Math.min(1.05, angle));
+      state.targetPrismAngle = Math.max(-1.15, Math.min(1.05, angle));
       return;
     }
     if (state.activeDrag === "stalk") {
       const minTop = PERISCOPE_BASE_Y - 235;
       const maxTop = PERISCOPE_BASE_Y - 90;
       const ratio = (maxTop - pt.y) / (maxTop - minTop);
-      state.stalkHeight = Math.max(0, Math.min(1, ratio));
+      state.targetStalkHeight = Math.max(0, Math.min(1, ratio));
       return;
     }
 
@@ -1360,9 +1418,9 @@ function bindInput(canvas, state) {
     (e) => {
       if (state.hoveredControl === "prism" || state.inspectMode) {
         e.preventDefault();
-        state.prismAngle = Math.max(
+        state.targetPrismAngle = Math.max(
           -1.15,
-          Math.min(1.05, state.prismAngle + Math.sign(e.deltaY) * 0.08)
+          Math.min(1.05, state.targetPrismAngle + Math.sign(e.deltaY) * 0.1)
         );
       }
     },
